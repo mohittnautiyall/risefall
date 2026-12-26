@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Rise and Fall</title>
+  <link rel="icon" type="image/png" href="icon.png">
+  <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: dark;
+      box-sizing: border-box;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px)
+    }
+
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #0e0f13;
+      color: #fff;
+      font-family: Unbounded, system-ui, sans-serif
+    }
+
+    body {
+      display: flex;
+      justify-content: center
+    }
+
+    #w {
+      position: relative;
+      height: 100%;
+      width: 100%;
+      max-width: 520px;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%
+    }
+
+    #m {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      background: rgba(14, 15, 19, .6);
+      gap: 18px
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(36px, 11vw, 58px);
+      line-height: 1.05
+    }
+
+    p {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.8;
+      max-width: 300px
+    }
+
+    button {
+      font: 800 16px Unbounded, system-ui, sans-serif;
+      color: #0e0f13;
+      background: #ffb000;
+      border: 0;
+      border-radius: 40px;
+      padding: 17px 38px;
+      cursor: pointer
+    }
+
+    button:focus-visible {
+      outline: 3px solid #fff;
+      outline-offset: 4px
+    }
+  </style>
+</head>
+
+<body>
+  <div id="w">
+    <canvas id="c"></canvas>
+    <div id="m">
+      <h1>Rise<br>and Fall</h1>
+      <p id="t">Drag, move the mouse or use ← → to steer. The ball jumps by itself. Avoid spiked mines. Grey pads
+        crumble, broken-line pads work once, and wind will push you.</p><button id="b">Start jumping</button>
+    </div>
+  </div>
+  <script>
+    const c = document.getElementById('c'), g = c.getContext('2d'), menu = document.getElementById('m'), btn = document.getElementById('b'), txt = document.getElementById('t');
+    const W = 400, R = 8, TAU = Math.PI * 2;
+    let H = 700, S = 1, state = 'menu', ball, plats, parts, trail, cam, score, best = 0, topY, target = null, keys = {}, shake = 0, time = 0, ac;
+    try { best = +localStorage.getItem('lumenBest') || 0 } catch (e) { }
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    const stars = Array.from({ length: 140 }, () => ({ x: rnd(0, W), y: rnd(0, 1400), z: rnd(.08, .5), r: rnd(.4, 1.8), p: rnd(0, TAU) }));
+    // screen scroll speed rises with height
+    const speed = () => Math.min(35 + score * .11, 140);
+    function resize() { const r = c.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); c.width = r.width * d; c.height = r.height * d; S = c.width / W; H = c.height / S }
+    addEventListener('resize', resize); resize();
+
+    function beep(f, to, len, type = 'sine') { if (!ac) return; const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime; o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(to, t + len); v.gain.setValueAtTime(.12, t); v.gain.exponentialRampToValueAtTime(.001, t + len); o.connect(v).connect(ac.destination); o.start(t); o.stop(t + len) }
+
+    function addPlats() {
+      while (topY > cam - 200) {
+        const d = Math.min(score / 1500, 1);
+        topY -= rnd(75 + d * 45, 105 + d * 40);
+        const w = 68 - d * 32, p = { x: rnd(w / 2, W - w / 2), y: topY, w, type: 'n', vx: 0, hit: 0 };
+        const q = Math.random();
+        if (q < .08 - d * .05) p.type = 's';
+        else if (q < .3 + d * .5 && score > 60) { p.type = 'm'; p.vx = rnd(70, 100 + d * 90) * (Math.random() < .5 ? -1 : 1) }
+        if (p.type === 'n' && score > 180 && Math.random() < .15 + d * .35) p.type = 'o';
+        plats.push(p);
+        if (score > 100 && Math.random() < .08 + d * .2) mines.push({ x: rnd(20, W - 20), y: topY - rnd(25, 45), vx: rnd(40, 70 + d * 90) * (Math.random() < .5 ? -1 : 1) });
+        // crumbling pads are extras, so a safe route always exists
+        if (Math.random() < .25 + d * .3) plats.push({ x: (p.x + rnd(130, 270)) % (W - 70) + 35, y: topY + rnd(20, 40), w: 66, type: 'b', vx: 0, hit: 0 });
+      }
+    }
+    function reset() {
+      cam = 0; score = 0; mines = []; parts = []; trail = []; target = null;
+      ball = { x: W / 2, y: H - 90, vx: 0, vy: -760, sq: 0 };
+      plats = [{ x: W / 2, y: H - 60, w: 130, type: 'n', vx: 0, hit: 0 }]; topY = H - 60; addPlats();
+    }
+    function burst(x, y, col, n) { for (let i = 0; i < n; i++)parts.push({ x, y, vx: rnd(-160, 160), vy: rnd(-140, 90), l: 1, col, r: rnd(1.5, 4) }) }
+    let mines = [];
+    const wind = () => score > 250 && time % 8 > 5 ? (time % 16 < 8 ? 150 : -150) : 0;
+    const colors = { o: '#f2f2ef', n: '#f2f2ef', m: '#f2f2ef', s: '#ffb000', b: '#62656f' };
+
+    function update(dt) {
+      const b = ball, dir = (keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0);
+      if (dir) { target = null; b.vx += (dir * 360 - b.vx) * Math.min(1, dt * 12) }
+      else if (target !== null) b.vx += (Math.max(-480, Math.min(480, (target - b.x) * 9)) - b.vx) * Math.min(1, dt * 14);
+      else b.vx *= Math.pow(.02, dt);
+      const oy = b.y;
+      b.vy += 1500 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.sq *= Math.pow(.002, dt);
+      if (dir) { b.x = (b.x + W) % W } else b.x = Math.max(R, Math.min(W - R, b.x));
+      for (const p of plats) {
+        if (p.type === 'm') { p.x += p.vx * dt; if (p.x < p.w / 2 || p.x > W - p.w / 2) { p.vx *= -1; p.x = Math.max(p.w / 2, Math.min(W - p.w / 2, p.x)) } }
+        if (p.hit > 0 && p.type === 'b') p.y += 260 * dt;
+        if (b.vy > 0 && !(p.type === 'b' && p.hit) && oy + R <= p.y + 1 && b.y + R >= p.y && Math.abs(b.x - p.x) < p.w / 2 + R * .6) {
+          b.y = p.y - R; p.hit = 1; b.sq = 1;
+          b.vy = p.type === 's' ? -1200 : -720;
+          burst(b.x, p.y, colors[p.type], p.type === 's' ? 30 : 12);
+          if (p.type === 's') { shake = 8; beep(300, 1400, .35, 'triangle') }
+          else if (p.type === 'b') beep(220, 70, .2, 'sawtooth');
+          else beep(330, 660, .12);
+        }
+      }
+      trail.unshift({ x: b.x, y: b.y }); if (trail.length > 18) trail.pop();
+      const want = b.y - H * .45;
+      cam = Math.min(cam - speed() * dt, want); score = -cam / 6;
+      addPlats();
+      plats = plats.filter(p => p.y < cam + H + 40 && !(p.type === 'o' && p.hit));
+      b.x = Math.max(R, Math.min(W - R, b.x + wind() * dt));
+      for (const m of mines) { m.x += m.vx * dt; if (m.x < 10 || m.x > W - 10) { m.vx *= -1; m.x = Math.max(10, Math.min(W - 10, m.x)) } }
+      mines = mines.filter(m => m.y < cam + H + 40);
+      if (b.y - cam > H + 40 || mines.some(m => Math.hypot(m.x - b.x, m.y - b.y) < R + 8)) {
+        state = 'over'; shake = 14; beep(400, 50, .6, 'sawtooth');
+        const s = score | 0, record = s > best;
+        if (record) { best = s; try { localStorage.setItem('lumenBest', best) } catch (e) { } }
+        txt.textContent = `${record ? 'New best! ' : ''}You climbed ${s} m. Best: ${best} m.`;
+        btn.textContent = 'Jump again'; menu.style.display = 'flex';
+      }
+    }
+
+    function glow(x, y, r, col, a) { const q = g.createRadialGradient(x, y, 0, x, y, r); q.addColorStop(0, col); q.addColorStop(1, 'transparent'); g.globalAlpha = a; g.fillStyle = q; g.fillRect(x - r, y - r, r * 2, r * 2); g.globalAlpha = 1 }
+
+    function draw() {
+      g.setTransform(S, 0, 0, S, 0, 0);
+      g.fillStyle = '#0e0f13'; g.fillRect(0, 0, W, H);
+      const v = state === 'menu' ? 0 : speed();
+      g.fillStyle = '#fff';
+      for (const s of stars) { g.globalAlpha = .35 + .5 * Math.abs(Math.sin(time * 1.5 + s.p)); g.globalAlpha *= .5; g.fillRect(s.x, (s.y - cam * s.z) % 1400, s.r, s.r + Math.max(0, v - 35) * s.z * .9) }
+      g.globalAlpha = 1;
+      g.save();
+      g.translate(rnd(-shake, shake), rnd(-shake, shake) - cam);
+      for (const p of plats) {
+        const col = colors[p.type], x = p.x - p.w / 2;
+        glow(p.x, p.y + 2, p.w * .55, col, .16);
+        g.shadowColor = col; g.shadowBlur = 16; g.fillStyle = col;
+        g.beginPath();
+        if (p.type === 'b' && p.hit) { g.roundRect(x - 6, p.y, p.w / 2 - 3, 4, 2); g.roundRect(p.x + 9, p.y + 9, p.w / 2 - 3, 4, 2) }
+        else if (p.type === 'o') for (let k = 0; k < 3; k++)g.rect(x + k * p.w * .37, p.y, p.w * .26, 3);
+        else g.roundRect(x, p.y, p.w, 4, 2);
+        g.fill(); g.shadowBlur = 0;
+        if (p.type === 's') { g.strokeStyle = col; g.lineWidth = 3; g.beginPath(); for (const o of [8, 16]) { g.moveTo(p.x - 9, p.y - o + 4); g.lineTo(p.x, p.y - o - 3); g.lineTo(p.x + 9, p.y - o + 4) } g.stroke() }
+      }
+      g.strokeStyle = '#ffb000'; g.lineWidth = 1.5;
+      for (const m of mines) { g.beginPath(); for (let k = 0; k < 16; k++) { const a = k * TAU / 16 + time * 2, r = k % 2 ? 4 : 11; g.lineTo(m.x + Math.cos(a) * r, m.y + Math.sin(a) * r) } g.closePath(); g.stroke() }
+      g.globalCompositeOperation = 'lighter';
+      trail.forEach((q, k) => { const f = 1 - k / trail.length; g.globalAlpha = f * .35; g.fillStyle = '#ffb000'; g.beginPath(); g.arc(q.x, q.y, R * f, 0, TAU); g.fill() });
+      for (const p of parts) { g.globalAlpha = Math.max(p.l, 0); g.fillStyle = p.col; g.beginPath(); g.arc(p.x, p.y, p.r, 0, TAU); g.fill() }
+      g.globalAlpha = 1;
+      const b = ball;
+      glow(b.x, b.y, 26, '#ffb000', .4);
+      g.globalCompositeOperation = 'source-over';
+      g.translate(b.x, b.y + R * b.sq * .3); g.scale(1 + b.sq * .35, 1 - b.sq * .3);
+      const bg = g.createRadialGradient(-3, -4, 1, 0, 0, R);
+      bg.addColorStop(0, '#fff'); bg.addColorStop(.4, '#ffcf5c'); bg.addColorStop(1, '#ffb000');
+      g.fillStyle = bg; g.beginPath(); g.arc(0, 0, R, 0, TAU); g.fill();
+      g.restore();
+      if (state !== 'menu') {
+        g.fillStyle = '#fff'; g.shadowColor = '#000a'; g.shadowBlur = 8;
+        g.font = '800 26px Unbounded,sans-serif'; g.textAlign = 'left'; g.fillText((score | 0) + ' m', 18, 42);
+        g.font = '400 11px Unbounded,sans-serif'; g.textAlign = 'right'; g.fillText('Best ' + Math.max(best, score | 0), W - 18, 38);
+        if (wind()) { g.textAlign = 'center'; g.fillText(wind() > 0 ? 'Wind ›››' : '‹‹‹ Wind', W / 2, 70) }
+        if (state === 'pause') { g.textAlign = 'center'; g.fillText('Paused. Tap or press P to resume.', W / 2, H / 2) }
+        g.shadowBlur = 0;
+      }
+    }
+
+    let last = 0;
+    function loop(now) {
+      const dt = Math.min((now - last) / 1000 || 0, .033); last = now;
+      if (state !== 'pause') {
+        time += dt; shake *= Math.pow(.01, dt);
+        for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 300 * dt; p.l -= dt * 1.6 }
+        parts = parts.filter(p => p.l > 0);
+      }
+      if (state === 'play') update(dt);
+      draw(); requestAnimationFrame(loop);
+    }
+    btn.onclick = () => { try { ac = ac || new AudioContext(); ac.resume() } catch (e) { } reset(); state = 'play'; menu.style.display = 'none'; btn.blur() };
+    const point = e => { const r = c.getBoundingClientRect(); target = (e.clientX - r.left) / r.width * W };
+    c.addEventListener('pointerdown', e => { if (state === 'pause') state = 'play'; point(e) });
+    c.addEventListener('pointermove', point);
+    addEventListener('keydown', e => { const k = e.key.length > 1 ? e.key : e.key.toLowerCase(); keys[k] = 1; if (k.startsWith('Arrow')) e.preventDefault(); if (k === 'p') state = state === 'play' ? 'pause' : state === 'pause' ? 'play' : state });
+    addEventListener('keyup', e => keys[e.key.length > 1 ? e.key : e.key.toLowerCase()] = 0);
+    document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') state = 'pause' });
+    reset(); requestAnimationFrame(loop);
+  </script>
+</body>
+
+</html>
